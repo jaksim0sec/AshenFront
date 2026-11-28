@@ -55,7 +55,7 @@ export function drawMatchOverlay(ctx,match,scale){
 }
 
 const squadCenters=new WeakMap();
-export function drawSquadTeamFlags(ctx,board,scale,camera,width,height,selectedIds=[]){
+export function drawSquadTeamFlags(ctx,board,scale,camera,width,height,selectedIds=[],projectPoint=project){
  let cache=squadCenters.get(board);
  if(!cache||cache.epoch!==board.byId||cache.liveCount!==board.cells.size||board.time>=cache.next){
   const points=[],previous=new Map(cache?.points.map(point=>[point.id,point]));
@@ -72,7 +72,7 @@ export function drawSquadTeamFlags(ctx,board,scale,camera,width,height,selectedI
  }
  const selected=new Set(selectedIds);
  for(const center of cache.points){
-  const p=project(center.x,center.y),sx=p.x*scale+camera.x,sy=p.y*scale+camera.y;
+  const p=projectPoint(center.x,center.y),sx=p.x*scale+camera.x,sy=p.y*scale+camera.y;
   const size=.75*Math.min(3,Math.max(1,Math.sqrt(scale/.1)));
   if(sx<-size*24||sx>width+size*24||sy<-size*24||sy>height+size*24)continue;
   ctx.save();ctx.translate(p.x,p.y);ctx.scale(size/scale,size/scale);

@@ -10,8 +10,8 @@ import {firingOrientation} from './fw/shot-geometry.mjs';
 import {FLAG_IMAGES,drawHeadquarters,drawBattleEffects} from './fw/visuals.mjs';
 import {drawSquadTeamFlags} from './fw/match-overlay.mjs';
 import {drawCommandOverlay} from './fw/command-overlay.mjs';
-import {BattlefieldTerrainRenderer,visibleTerrainTiles} from './fw/terrain-art.mjs';
-import {TerrainDepthScene} from './fw/terrain-depth-3d.mjs';
+import {BattlefieldTerrainRenderer} from './fw/terrain-art.mjs';
+import {WorldScene3D,viewFor,surfaceAt,actorHeight,pickSurface,panView,zoomView} from './fw/world-scene-3d.mjs';
 import {minimapRegion,minimapWorldPoint,minimapCameraMarker,MINIMAP_SAMPLE_STEP} from './fw/minimap-region.mjs';
 import {icon} from './fw/ui-icons.mjs';
 import {applyPalette} from './render/palette.mjs';
@@ -21,9 +21,8 @@ const terrainArt=new BattlefieldTerrainRenderer();
 const soldiers=new SoldierRenderer();soldiers.ready.catch(e=>alert('군복 이미지 오류: '+e.message));
 const params=new URLSearchParams(location.search);
 const seed=Number(params.get('seed'))||1977;
-// Opt-in until the real mobile scene has passed visual and performance review.
-let depthScene=null,depthMode='2d';
-if(params.get('3d')==='1'){try{depthScene=new TerrainDepthScene();}catch(e){console.warn('3D depth unavailable; using original compositor',e);}}
+let scene3D=null,depthMode='2d';
+if(params.get('2d')!=='1'&&params.get('3d')!=='0'){try{scene3D=new WorldScene3D();}catch(e){console.warn('3D unavailable; original view retained',e);}}
 const terrainTest=params.get('terrainTest')==='1';
 let armySize=ASHEN_ARMY_CHOICES.includes(Number(params.get('army')))?Number(params.get('army')):40;
 let {board,match}=createAshenMatch({seed,count:armySize}),selected=new Set(),mode=null,hover=null,deployFormation='line',playMode='deploy',paused=false,low=false,additive=false;
@@ -31,7 +30,7 @@ let last=0,lastPaint=0,lastUI=0,lastRoster=0,lastOrders=0,lastMini=0,drawDpr=1,l
 let lastRosterRevision=-1,lastRosterAlive=-1;
 const renderSamples=[];let renderedFrames=0,visibleTroops=0,visibleHeightFaces=0;
 let miniGround=null,miniArea=null,miniQueries=0;
-const camera={x:0,y:0,scale:.40},pointers=new Map(),colors={A:'#a7c6dd',B:'#d39283'};
+const camera={x:0,y:0,scale:.40,yaw:Math.PI/4,pitch:.82},pointers=new Map(),colors={A:'#a7c6dd',B:'#d39283'};
 const living=s=>s.memberIds.map(id=>board.unit(id)).filter(u=>u?.health.current>0);
 const squads=()=>[...squadsFor(board).values()].filter(s=>s.team==='A'&&living(s).length);
 const selectedIds=()=>[...selected].filter(id=>{const squad=squadsFor(board).get(id);return squad&&living(squad).length>0;});
@@ -68,7 +67,12 @@ function restoreAfterBackground(force=false){
 }
 function focus(x,y){const p=project(x,y);camera.x=canvas.clientWidth/2-p.x*camera.scale;camera.y=canvas.clientHeight/2-p.y*camera.scale;}
 function fit(){camera.scale=innerWidth<650?.40:.48;focus(board.width*.34,board.height*.5);}
-function zoom(ratio,x=canvas.clientWidth/2,y=canvas.clientHeight/2){const scale=Math.min(2.4,Math.max(.27,camera.scale*ratio)),r=scale/camera.scale;camera.x=x-(x-camera.x)*r;camera.y=y-(y-camera.y)*r;camera.scale=scale;}
+function is3D(){return !!scene3D&&!scene3D.failed;}
+function activeView(){return viewFor(camera,canvas.clientWidth,canvas.clientHeight);}
+function worldPoint(x,y){if(!is3D())return project(x,y);const p=activeView().point(x,y,surfaceAt(board,x,y));return {x:(p.x-camera.x)/camera.scale,y:(p.y-camera.y)/camera.scale};}
+function rotateView(delta){if(is3D()){camera.yaw+=delta;lastPaint=0;}}
+function tiltView(){if(is3D()){camera.pitch=camera.pitch<.9?1.12:.82;lastPaint=0;}}
+function zoom(ratio,x=canvas.clientWidth/2,y=canvas.clientHeight/2){if(is3D()){zoomView(camera,canvas.clientWidth,canvas.clientHeight,ratio,x,y);return;}const scale=Math.min(2.4,Math.max(.27,camera.scale*ratio)),r=scale/camera.scale;camera.x=x-(x-camera.x)*r;camera.y=y-(y-camera.y)*r;camera.scale=scale;}
 function switchMode(m){
  playMode=m;document.body.dataset.playMode=m;
  $('deployment-toggle').textContent=m==='deploy'?'지휘 모드':'배치 모드';
@@ -136,7 +140,7 @@ let feedbackTimer=null;
 function showCommandFeedback(target,action){
  const p=target?.unitId?board.unit(target.unitId):target;
  if(!p||p.x==null||p.y==null)return;
- const pt=project(p.x,p.y),r=canvas.getBoundingClientRect(),mark=$('command-feedback');
+ const pt=worldPoint(p.x,p.y),r=canvas.getBoundingClientRect(),mark=$('command-feedback');
  mark.style.left=Math.round(r.left+camera.x+pt.x*camera.scale)+'px';
  mark.style.top=Math.round(r.top+camera.y+pt.y*camera.scale)+'px';
  mark.textContent=action==='focus'?'◎':'✓';mark.hidden=false;mark.classList.remove('confirmed');
@@ -175,8 +179,8 @@ function startHeightTest(){
  return true;
 }
 function restart(){closeTacticalPanels();setPanelOpen($('game-tools'),false);setHudExpanded(false);({board,match}=createAshenMatch({seed,count:armySize}));selected.clear();mode=null;hover=null;paused=false;last=0;lastOrders=0;lastRoster=0;rosterEpoch=null;$('result').hidden=true;$('pause').textContent='Ⅱ';switchMode('deploy');fit();setMapOpen(true);if(!startHeightTest())notice('아군 진영에 병력을 배치하세요');roster();hud();}
-function locate(px,py){const r=unproject((px-camera.x)/camera.scale,(py-camera.y)/camera.scale),x=Math.round(r.x),y=Math.round(r.y);return board.inside(x,y)?{x,y}:null;}
-function hit(px,py){let closest=null,d=25;for(const u of board.units){if(u.health.current<=0)continue;const p=projectElevatedFoot(board,u),dist=Math.hypot(px-camera.x-p.x*camera.scale,py-camera.y-p.y*camera.scale+25*camera.scale);if(dist<d){d=dist;closest=u;}}return closest;}
+function locate(px,py){if(is3D()){const p=pickSurface(board,activeView(),px,py);return p?{x:p.x,y:p.y}:null;}const r=unproject((px-camera.x)/camera.scale,(py-camera.y)/camera.scale),x=Math.round(r.x),y=Math.round(r.y);return board.inside(x,y)?{x,y}:null;}
+function hit(px,py){if(is3D()){const v=activeView();let closest=null,best=25;for(const u of board.units){if(u.health.current<=0)continue;const p=v.point(u.visualX,u.visualY,actorHeight(board,u)+.48),dist=Math.hypot(px-p.x,py-p.y);if(dist>=best)continue;const ground=pickSurface(board,v,p.x,p.y);if(ground&&ground.d>p.d+.02)continue;best=dist;closest=u;}return closest;}let closest=null,d=25;for(const u of board.units){if(u.health.current<=0)continue;const p=projectElevatedFoot(board,u),dist=Math.hypot(px-camera.x-p.x*camera.scale,py-camera.y-p.y*camera.scale+25*camera.scale);if(dist<d){d=dist;closest=u;}}return closest;}
 function tap(px,py,shift=false){const p=locate(px,py);if(!p)return;if(playMode==='deploy'&&match.phase==='preparation'){deploy(p);return;}const u=hit(px,py);
  if(u?.team==='A'&&!mode){choose(u.squadId,shift||additive);return;}
  if(mode==='attack'){if(u?.team==='B'&&command('focus',{unitId:u.id}))setCommand(null);else notice('적군을 선택하세요');return;}
@@ -192,7 +196,7 @@ function bounds(){
  y0:Math.max(0,Math.floor(Math.min(...corners.map(p=>p.y))-4)),
  y1:Math.min(board.height-1,Math.ceil(Math.max(...corners.map(p=>p.y))+4))};
 }
-function paint(){const w=canvas.clientWidth,h=canvas.clientHeight;ctx.setTransform(drawDpr,0,0,drawDpr,0,0);ctx.fillStyle='#272e31';ctx.fillRect(0,0,w,h);terrainArt.draw(ctx,board,camera,w,h,drawDpr,low);ctx.save();ctx.translate(camera.x,camera.y);ctx.scale(camera.scale,camera.scale);
+function paint(){const w=canvas.clientWidth,h=canvas.clientHeight;if(is3D()&&paintWorld3D(w,h))return;depthMode='2d';ctx.setTransform(drawDpr,0,0,drawDpr,0,0);ctx.fillStyle='#272e31';ctx.fillRect(0,0,w,h);terrainArt.draw(ctx,board,camera,w,h,drawDpr,low);ctx.save();ctx.translate(camera.x,camera.y);ctx.scale(camera.scale,camera.scale);
  drawHeadquarters(ctx,match.flags,board.time);
  if(playMode==='deploy'&&match.phase==='preparation'){const b=bounds();ctx.fillStyle='#adc1d026';for(let y=b.y0;y<=b.y1;y+=3)for(let x=b.x0;x<Math.min(b.x1,board.width/2);x+=3){if(board.navigation.blocked(y*board.width+x))continue;const p=project(x,y);ctx.fillRect(p.x-5,p.y-3,10,6);}}
  if(match.phase==='battle')drawCommandOverlay(ctx,board,{
@@ -217,8 +221,6 @@ function paint(){const w=canvas.clientWidth,h=canvas.clientHeight;ctx.setTransfo
  const faces=terrainOccluders(board,bounds());visibleHeightFaces=faces.length;
  const distant=low||camera.scale<.12||(board.units.length>280&&camera.scale<.45);
  const shotStamp=renderedFrames+1;
- const gpu=depthScene?.begin(board,camera,w,h,drawDpr,visibleTerrainTiles(board,camera,w,h))?depthScene:null;
- const pending=[];let gpuFailed=false;depthMode=gpu?'3d':'2d';
  for(const u of troops){const p=u._renderFoot;
   ctx.save();ctx.translate(p.x,p.y);
   // Local per-soldier occlusion, including same-tile depth and moving feet.
@@ -261,22 +263,28 @@ function paint(){const w=canvas.clientWidth,h=canvas.clientHeight;ctx.setTransfo
    (state==='guard'||state==='idle')?lookAround(board.time,u.id):0;
   const muzzle=shot?(u._shotMuzzle??(u._shotMuzzle={})):null;
   if(muzzle)muzzle.valid=false;
-  if(!soldiers.draw(ctx,u.team,rank,{...pose,muzzleOut:muzzle,pixelDensity:camera.scale*drawDpr*.285*1.8,climbBlend,riseProgress,lookBlend,spriteOut:gpu?sprite=>{pending.push({sprite,u,p});if(!gpuFailed){try{gpu.queue(sprite,p,u.visualX+u.visualY);}catch{gpuFailed=true;}}}:null},distant)){
+  if(!soldiers.draw(ctx,u.team,rank,{...pose,muzzleOut:muzzle,pixelDensity:camera.scale*drawDpr*.285*1.8,climbBlend,riseProgress,lookBlend},distant)){
    ctx.fillStyle=colors[u.team];ctx.fillRect(-8,-37,16,30);
   }
   if(shot)u._shotMuzzleStamp=muzzle.valid?shotStamp:-1;
   ctx.restore();
  }
- if(gpu){
-  if(!gpuFailed&&gpu.finish()){
-   ctx.save();ctx.setTransform(drawDpr,0,0,drawDpr,0,0);ctx.drawImage(gpu.canvas,0,0,w,h);ctx.restore();
-  }else{
-   depthMode='2d';gpu.failed=true;
-   for(const {sprite,u,p} of pending){ctx.save();ctx.translate(p.x,p.y);clipSoldierAgainstTerrain(ctx,board,u);if(sprite.flip)ctx.scale(-1,1);ctx.drawImage(sprite.bitmap,sprite.x,sprite.y,sprite.width,sprite.height);ctx.restore();}
-  }
- }
  drawSquadTeamFlags(ctx,board,camera.scale,camera,w,h,[...selected]);
  drawBattleEffects(ctx,board,shotStamp);ctx.restore();
+}
+function paintWorld3D(w,h){
+ if(!scene3D.draw(board,match,camera,w,h,drawDpr,selected)){scene3D.failed=true;return false;}
+ depthMode='3d';visibleTroops=scene3D.visibleUnits;visibleHeightFaces=0;
+ ctx.setTransform(drawDpr,0,0,drawDpr,0,0);ctx.drawImage(scene3D.canvas,0,0,w,h);
+ const view=activeView(),proj=(x,y)=>{const p=view.point(x,y,surfaceAt(board,x,y));return {x:(p.x-camera.x)/camera.scale,y:(p.y-camera.y)/camera.scale};};
+ ctx.save();ctx.translate(camera.x,camera.y);ctx.scale(camera.scale,camera.scale);
+ const squadIndex=squadsFor(board);
+ for(const u of board.units)if(u.hasMoved&&!u._movementRecorded&&u.squadId){const s=squadIndex.get(u.squadId);if(s){s.hasMoved=true;u._movementRecorded=true;}}
+ if(playMode==='deploy'&&match.phase==='preparation'){const b=view.bounds;ctx.fillStyle='#adc1d035';for(let y=Math.max(0,b.y0);y<=Math.min(board.height-1,b.y1);y+=3)for(let x=Math.max(0,b.x0);x<=Math.min(b.x1,Math.floor(board.width/2)-1);x+=3){if(board.navigation.blocked(y*board.width+x))continue;const p=proj(x,y);ctx.fillRect(p.x-5,p.y-3,10,6);}}
+ if(match.phase==='battle')drawCommandOverlay(ctx,board,{selectedSquadIds:selectedIds(),mode:mode?'squad-target':null,squadOrder:mode==='attack'?'focus':mode==='flank'?'flank':mode==='move'?'advance':null,commandSquadIds:selectedIds(),hover,project:proj,hideSelectionRings:true},camera.scale);
+ for(const f of Object.values(match.flags)){const p=proj(f.x,f.y);ctx.fillStyle='#171d20dd';ctx.fillRect(p.x-40,p.y+23,80,5);ctx.fillStyle=colors[f.team];ctx.fillRect(p.x-40,p.y+23,80*Math.max(0,f.health.current/f.health.max),5);}
+ drawSquadTeamFlags(ctx,board,camera.scale,camera,w,h,[...selected],proj);
+ ctx.restore();return true;
 }
 function paintMini(){
  const area=minimapRegion(board,camera,canvas.clientWidth,canvas.clientHeight);
@@ -491,6 +499,7 @@ function bind(){
  $('close-roster').onclick=()=>document.body.classList.remove('roster-open');
  $('selection-platoon').onclick=()=>{const first=squads().find(s=>selected.has(s.id));if(first){selected=new Set(platoonSquadIds(board,Math.floor(first.matchIndex/2)));roster();hud();}};
  $('selection-locate').onclick=()=>{const members=selectedIds().flatMap(id=>living(squadsFor(board).get(id)));if(members.length)focus(members.reduce((s,u)=>s+u.x,0)/members.length,members.reduce((s,u)=>s+u.y,0)/members.length);};
+ $('rotate-left').onclick=()=>rotateView(-Math.PI/6);$('rotate-right').onclick=()=>rotateView(Math.PI/6);$('tilt-view').onclick=tiltView;
  $('zoom-in').onclick=()=>zoom(1.13);
  $('zoom-out').onclick=()=>zoom(.89);
  $('fit-view').onclick=fit;
@@ -509,7 +518,7 @@ function bind(){
  $('support').disabled=true;$('support').title='초기 이식판: 포격은 후속 작업';
  canvas.addEventListener('wheel',e=>{e.preventDefault();const r=canvas.getBoundingClientRect();zoom(e.deltaY<0?1.13:.89,e.clientX-r.left,e.clientY-r.top);},{passive:false});
  canvas.addEventListener('pointerdown',e=>{canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY,ox:e.clientX,oy:e.clientY,multi:pointers.size>0});if(pointers.size>1)for(const p of pointers.values())p.multi=true;});
- canvas.addEventListener('pointermove',e=>{const p=pointers.get(e.pointerId);if(!p){const rect=canvas.getBoundingClientRect();hover=locate(e.clientX-rect.left,e.clientY-rect.top);return;}hover=null;const dx=e.clientX-p.x,dy=e.clientY-p.y;if(pointers.size===1){camera.x+=dx;camera.y+=dy;}else if(pointers.size===2){const other=[...pointers].find(([id])=>id!==e.pointerId)?.[1];if(other){const a=Math.hypot(p.x-other.x,p.y-other.y),b=Math.hypot(e.clientX-other.x,e.clientY-other.y);if(a>10&&b>10){const r=canvas.getBoundingClientRect();zoom(b/a,(e.clientX+other.x)/2-r.left,(e.clientY+other.y)/2-r.top);}}}p.x=e.clientX;p.y=e.clientY;});
+ canvas.addEventListener('pointermove',e=>{const p=pointers.get(e.pointerId);if(!p){const rect=canvas.getBoundingClientRect();hover=locate(e.clientX-rect.left,e.clientY-rect.top);return;}hover=null;const dx=e.clientX-p.x,dy=e.clientY-p.y;if(pointers.size===1){if(is3D())panView(camera,canvas.clientWidth,canvas.clientHeight,dx,dy);else{camera.x+=dx;camera.y+=dy;}}else if(pointers.size===2){const other=[...pointers].find(([id])=>id!==e.pointerId)?.[1];if(other){const a=Math.hypot(p.x-other.x,p.y-other.y),b=Math.hypot(e.clientX-other.x,e.clientY-other.y);if(a>10&&b>10){const r=canvas.getBoundingClientRect();zoom(b/a,(e.clientX+other.x)/2-r.left,(e.clientY+other.y)/2-r.top);}}}p.x=e.clientX;p.y=e.clientY;});
  const end=e=>{
   const p=pointers.get(e.pointerId),dismissed=dismissedWorldPointers.delete(e.pointerId);
   pointers.delete(e.pointerId);
@@ -522,7 +531,7 @@ function bind(){
  canvas.addEventListener('pointerup',end);canvas.addEventListener('pointercancel',end);
  canvas.addEventListener('pointerleave',()=>{hover=null;});
  mini.addEventListener('click',e=>{const r=mini.getBoundingClientRect(),dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2;if(dx*dx+dy*dy>(Math.min(r.width,r.height)/2)**2)return;const area=miniArea||minimapRegion(board,camera,canvas.clientWidth,canvas.clientHeight);const target=minimapWorldPoint(area,e.clientX-r.left,e.clientY-r.top,r.width,r.height);focus(Math.max(0,Math.min(board.width-1,target.x)),Math.max(0,Math.min(board.height-1,target.y)));paintMini();});
- addEventListener('resize',()=>{resize();if(!matchMedia('(max-width:700px)').matches)setHudExpanded(false);});document.addEventListener('keydown',e=>{if(e.target.matches('input,textarea'))return;const key=e.key.toLowerCase();if(key==='m')setCommand('move');if(key==='a')setCommand('attack');if(key==='h')$('hold').click();if(key==='escape'){setCommand(null);setHudExpanded(false);setPanelOpen(tools,false);setMapOpen(false);closeTacticalPanels();}if(key===' '){e.preventDefault();$('pause').click();}});
+ addEventListener('resize',()=>{resize();if(!matchMedia('(max-width:700px)').matches)setHudExpanded(false);});document.addEventListener('keydown',e=>{if(e.target.matches('input,textarea'))return;const key=e.key.toLowerCase();if(key==='q')rotateView(-Math.PI/6);if(key==='e')rotateView(Math.PI/6);if(key==='m')setCommand('move');if(key==='a')setCommand('attack');if(key==='h')$('hold').click();if(key==='escape'){setCommand(null);setHudExpanded(false);setPanelOpen(tools,false);setMapOpen(false);closeTacticalPanels();}if(key===' '){e.preventDefault();$('pause').click();}});
 }
 function frame(t){const dt=last?Math.min((t-last)/1000,.1):0;last=t;
  if(!paused&&dt){board.update(Math.min(dt,.05));match.update(dt);if(t-lastOrders>=50){updateSquadOrders(board);lastOrders=t;}}
@@ -530,4 +539,4 @@ function frame(t){const dt=last?Math.min((t-last)/1000,.1):0;last=t;
  requestAnimationFrame(frame);
 }
 bind();resize();fit();switchMode('deploy');if(!startHeightTest())notice('아군 진영에 병력을 배치하세요');hud();roster();setMapOpen(true);requestAnimationFrame(frame);
-window.__ashenFlower={get board(){return board;},get camera(){return {...camera};},testFocusHeight:(kind='trench',team='A',scale=1.35)=>{if(!terrainTest)return null;const f=board.battlefield.heightDemo?.find(v=>v.kind===kind&&v.team===team);if(!f)return null;camera.scale=Math.min(2.4,Math.max(.27,scale));focus(f.x,f.y);terrainArt.invalidate();return {kind:f.kind,team:f.team,x:f.x,y:f.y,scale:camera.scale};},get match(){return match;},get flagsLoaded(){return Object.values(FLAG_IMAGES).every(i=>i.complete&&i.naturalWidth>0);},get armySize(){return armySize;},get renderStats(){const samples=[...renderSamples].sort((a,b)=>a-b);const sum=samples.reduce((n,v)=>n+v,0);return {frames:renderedFrames,visibleTroops,heightFaces:visibleHeightFaces,depthMode,depthBatches:depthMode==='3d'?depthScene.batches:0,avgMs:sum/(samples.length||1),p95Ms:samples[Math.floor((samples.length-1)*.95)]||0,terrainRebuilds:terrainArt.rebuilds,terrainCacheHits:terrainArt.cacheHits,terrainZoomReuses:terrainArt.zoomReuses,terrainEvictions:terrainArt.evictions,terrainPages:terrainArt.pages.length,terrainCacheBytes:terrainArt.cacheBytes,terrainVisibleTiles:terrainArt.cache?.tiles??0,trenchAsset:{ready:!!terrainArt.trenchAtlas,width:terrainArt.trenchAtlas?.naturalWidth??0,height:terrainArt.trenchAtlas?.naturalHeight??0},miniQueries,miniArea,spriteCache:soldiers.stats};},autoDeploy,start,order:(ids,act,target)=>orderSquads(board,ids,act,target)};
+window.__ashenFlower={get board(){return board;},get camera(){return {...camera};},testFocusHeight:(kind='trench',team='A',scale=1.35)=>{if(!terrainTest)return null;const f=board.battlefield.heightDemo?.find(v=>v.kind===kind&&v.team===team);if(!f)return null;camera.scale=Math.min(2.4,Math.max(.27,scale));focus(f.x,f.y);terrainArt.invalidate();return {kind:f.kind,team:f.team,x:f.x,y:f.y,scale:camera.scale};},get match(){return match;},get flagsLoaded(){return Object.values(FLAG_IMAGES).every(i=>i.complete&&i.naturalWidth>0);},get armySize(){return armySize;},get renderStats(){const samples=[...renderSamples].sort((a,b)=>a-b);const sum=samples.reduce((n,v)=>n+v,0);return {frames:renderedFrames,visibleTroops,heightFaces:visibleHeightFaces,depthMode,triangles:depthMode==='3d'?scene3D.triangles:0,visibleChunks:depthMode==='3d'?scene3D.visibleChunks:0,avgMs:sum/(samples.length||1),p95Ms:samples[Math.floor((samples.length-1)*.95)]||0,terrainRebuilds:terrainArt.rebuilds,terrainCacheHits:terrainArt.cacheHits,terrainZoomReuses:terrainArt.zoomReuses,terrainEvictions:terrainArt.evictions,terrainPages:terrainArt.pages.length,terrainCacheBytes:terrainArt.cacheBytes,terrainVisibleTiles:terrainArt.cache?.tiles??0,trenchAsset:{ready:!!terrainArt.trenchAtlas,width:terrainArt.trenchAtlas?.naturalWidth??0,height:terrainArt.trenchAtlas?.naturalHeight??0},miniQueries,miniArea,spriteCache:soldiers.stats};},autoDeploy,start,order:(ids,act,target)=>orderSquads(board,ids,act,target)};

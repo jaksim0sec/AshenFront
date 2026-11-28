@@ -93,6 +93,6 @@ The low-level `createMatch()` API retains the old point-control fixture for repr
 See [the infrastructure report](docs/INFRASTRUCTURE_REPORT.md) for commits, exact tests, screenshots, profiling and limitations. [The previous report](docs/IMPLEMENTATION_REPORT.md) records the earlier prototype. FlowerWars-MINI algorithms and UI composition were adapted; its repository was not modified and its character artwork, PvP and CSS palette were not copied. Physical Android, thermal stability, arbitrary crowded-order completion and final art remain unverified.
 
 
-## 3D depth preview
+## 3D world
 
-Open [`?3d=1`](https://ashen-front.vercel.app/?3d=1) to try the original scene with experimental WebGL terrain depth and sprite billboards. See [implementation and validation limits](docs/terrain-depth-3d.md).
+The default battlefield uses real XYZ WebGL geometry, including recessed surfaces, banks, ramps, volumetric animated figures and objective models. Existing simulation and UI remain. Rotate with Q/E or the tools panel and use the angle button to tilt. `?2d=1` restores the original renderer. See [3D world notes](docs/world-scene-3d.md).

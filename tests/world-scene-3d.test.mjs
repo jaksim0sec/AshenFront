@@ -1,0 +1,8 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {viewFor,centerOn,panView,zoomView,cap,surfaceAt,pickSurface,terrainMesh,actorMesh} from '../src/fw/world-scene-3d.mjs';
+const board=()=>({width:3,height:2,terrain:[['grass','soil','grass'],['grass','grass','grass']],floorLevel:[1,0,1,1,1,1],heightRamps:[0,0,0,0,0,0],seed:1977,obstacles:new Map(),terrainRevision:1,obstacleRevision:1});
+test('recessed mesh and frontmost surface picking',()=>{const b=board(),c={x:0,y:0,scale:1};centerOn(c,800,600,1,0);const v=viewFor(c,800,600),z=surfaceAt(b,1,0),p=v.point(1,0,z),m=terrainMesh(b,0,0,2,1);assert.equal(z,-.52);assert.equal(pickSurface(b,v,p.x,p.y).x,1);assert.ok(m.length%21===0&&m.every(Number.isFinite));});
+test('reciprocal ramp edge continuity',()=>{const b=board();b.heightRamps[0]=1;b.heightRamps[1]=4;assert.equal(cap(b,0,0)[1][2],cap(b,1,0)[0][2]);assert.equal(cap(b,0,0)[2][2],cap(b,1,0)[3][2]);});
+test('rotated camera inverse and anchored zoom/pan',()=>{const c={x:0,y:0,scale:1,yaw:1.4};centerOn(c,800,600,1,0);let v=viewFor(c,800,600);const p=v.point(1.3,.4),q=v.plane(p.x,p.y);assert.ok(Math.hypot(q.x-1.3,q.y-.4)<1e-8);const a=v.plane(300,200);zoomView(c,800,600,1.25,300,200);let b=viewFor(c,800,600).plane(300,200);assert.ok(Math.hypot(a.x-b.x,a.y-b.y)<1e-8);panView(c,800,600,25,12);b=viewFor(c,800,600).point(a.x,a.y);assert.ok(Math.hypot(b.x-325,b.y-212)<1e-8);});
+test('animated solid figure mesh',()=>{const m=[];actorMesh(m,board(),{id:1,team:'A',x:1,y:0,visualX:1,visualY:0,state:'walk',health:{current:10}},true,1);assert.ok(m.length>1000&&m.length%21===0&&m.every(Number.isFinite));});
