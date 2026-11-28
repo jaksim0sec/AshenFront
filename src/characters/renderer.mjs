@@ -62,7 +62,9 @@ export class SoldierRenderer {
   }
   const {bounds}=canvas;
   if(options.muzzleOut){options.muzzleOut.x=(options.facing<0?-1:1)*canvas.muzzle.x;options.muzzleOut.y=canvas.muzzle.y;options.muzzleOut.valid=true;}
-  ctx.save();if(options.facing<0)ctx.scale(-1,1);ctx.drawImage(canvas.bitmap,bounds.left*SOLDIER_SCALE,bounds.top*SOLDIER_SCALE,canvas.bitmap.width/canvas.resolution*SOLDIER_SCALE,canvas.bitmap.height/canvas.resolution*SOLDIER_SCALE);ctx.restore();return true;
+  const sprite={bitmap:canvas.bitmap,x:bounds.left*SOLDIER_SCALE,y:bounds.top*SOLDIER_SCALE,width:canvas.bitmap.width/canvas.resolution*SOLDIER_SCALE,height:canvas.bitmap.height/canvas.resolution*SOLDIER_SCALE,flip:options.facing<0};
+  if(options.spriteOut){options.spriteOut(sprite);return true;}
+  ctx.save();if(sprite.flip)ctx.scale(-1,1);ctx.drawImage(sprite.bitmap,sprite.x,sprite.y,sprite.width,sprite.height);ctx.restore();return true;
 
  }
  shadow(team,rank,options,low=false){const s=contactShadow(poseCharacter(this.catalog.profiles[profileId(team,rank)],sampleAnimation(options,low)));return{x:s.x*SOLDIER_SCALE,radius:s.radius*SOLDIER_SCALE};}

@@ -91,3 +91,8 @@ Keep `npm start` running for browser tools. Python Playwright and Chromium are t
 The low-level `createMatch()` API retains the old point-control fixture for reproducibility of the original32 tests. The application and debug battlefield fixtures explicitly select `scenario:'war'` and share the same engine, movement, combat and world arrays. Original timer tests remain compatibility checks, not current gameplay rules.
 
 See [the infrastructure report](docs/INFRASTRUCTURE_REPORT.md) for commits, exact tests, screenshots, profiling and limitations. [The previous report](docs/IMPLEMENTATION_REPORT.md) records the earlier prototype. FlowerWars-MINI algorithms and UI composition were adapted; its repository was not modified and its character artwork, PvP and CSS palette were not copied. Physical Android, thermal stability, arbitrary crowded-order completion and final art remain unverified.
+
+
+## 3D depth preview
+
+Open [`?3d=1`](https://ashen-front.vercel.app/?3d=1) to try the original scene with experimental WebGL terrain depth and sprite billboards. See [implementation and validation limits](docs/terrain-depth-3d.md).

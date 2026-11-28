@@ -10,7 +10,8 @@ import {firingOrientation} from './fw/shot-geometry.mjs';
 import {FLAG_IMAGES,drawHeadquarters,drawBattleEffects} from './fw/visuals.mjs';
 import {drawSquadTeamFlags} from './fw/match-overlay.mjs';
 import {drawCommandOverlay} from './fw/command-overlay.mjs';
-import {BattlefieldTerrainRenderer} from './fw/terrain-art.mjs';
+import {BattlefieldTerrainRenderer,visibleTerrainTiles} from './fw/terrain-art.mjs';
+import {TerrainDepthScene} from './fw/terrain-depth-3d.mjs';
 import {minimapRegion,minimapWorldPoint,minimapCameraMarker,MINIMAP_SAMPLE_STEP} from './fw/minimap-region.mjs';
 import {icon} from './fw/ui-icons.mjs';
 import {applyPalette} from './render/palette.mjs';
@@ -20,6 +21,9 @@ const terrainArt=new BattlefieldTerrainRenderer();
 const soldiers=new SoldierRenderer();soldiers.ready.catch(e=>alert('군복 이미지 오류: '+e.message));
 const params=new URLSearchParams(location.search);
 const seed=Number(params.get('seed'))||1977;
+// Opt-in until the real mobile scene has passed visual and performance review.
+let depthScene=null,depthMode='2d';
+if(params.get('3d')==='1'){try{depthScene=new TerrainDepthScene();}catch(e){console.warn('3D depth unavailable; using original compositor',e);}}
 const terrainTest=params.get('terrainTest')==='1';
 let armySize=ASHEN_ARMY_CHOICES.includes(Number(params.get('army')))?Number(params.get('army')):40;
 let {board,match}=createAshenMatch({seed,count:armySize}),selected=new Set(),mode=null,hover=null,deployFormation='line',playMode='deploy',paused=false,low=false,additive=false;
@@ -213,6 +217,8 @@ function paint(){const w=canvas.clientWidth,h=canvas.clientHeight;ctx.setTransfo
  const faces=terrainOccluders(board,bounds());visibleHeightFaces=faces.length;
  const distant=low||camera.scale<.12||(board.units.length>280&&camera.scale<.45);
  const shotStamp=renderedFrames+1;
+ const gpu=depthScene?.begin(board,camera,w,h,drawDpr,visibleTerrainTiles(board,camera,w,h))?depthScene:null;
+ const pending=[];let gpuFailed=false;depthMode=gpu?'3d':'2d';
  for(const u of troops){const p=u._renderFoot;
   ctx.save();ctx.translate(p.x,p.y);
   // Local per-soldier occlusion, including same-tile depth and moving feet.
@@ -255,11 +261,19 @@ function paint(){const w=canvas.clientWidth,h=canvas.clientHeight;ctx.setTransfo
    (state==='guard'||state==='idle')?lookAround(board.time,u.id):0;
   const muzzle=shot?(u._shotMuzzle??(u._shotMuzzle={})):null;
   if(muzzle)muzzle.valid=false;
-  if(!soldiers.draw(ctx,u.team,rank,{...pose,muzzleOut:muzzle,pixelDensity:camera.scale*drawDpr*.285*1.8,climbBlend,riseProgress,lookBlend},distant)){
+  if(!soldiers.draw(ctx,u.team,rank,{...pose,muzzleOut:muzzle,pixelDensity:camera.scale*drawDpr*.285*1.8,climbBlend,riseProgress,lookBlend,spriteOut:gpu?sprite=>{pending.push({sprite,u,p});if(!gpuFailed){try{gpu.queue(sprite,p,u.visualX+u.visualY);}catch{gpuFailed=true;}}}:null},distant)){
    ctx.fillStyle=colors[u.team];ctx.fillRect(-8,-37,16,30);
   }
   if(shot)u._shotMuzzleStamp=muzzle.valid?shotStamp:-1;
   ctx.restore();
+ }
+ if(gpu){
+  if(!gpuFailed&&gpu.finish()){
+   ctx.save();ctx.setTransform(drawDpr,0,0,drawDpr,0,0);ctx.drawImage(gpu.canvas,0,0,w,h);ctx.restore();
+  }else{
+   depthMode='2d';gpu.failed=true;
+   for(const {sprite,u,p} of pending){ctx.save();ctx.translate(p.x,p.y);clipSoldierAgainstTerrain(ctx,board,u);if(sprite.flip)ctx.scale(-1,1);ctx.drawImage(sprite.bitmap,sprite.x,sprite.y,sprite.width,sprite.height);ctx.restore();}
+  }
  }
  drawSquadTeamFlags(ctx,board,camera.scale,camera,w,h,[...selected]);
  drawBattleEffects(ctx,board,shotStamp);ctx.restore();
@@ -516,4 +530,4 @@ function frame(t){const dt=last?Math.min((t-last)/1000,.1):0;last=t;
  requestAnimationFrame(frame);
 }
 bind();resize();fit();switchMode('deploy');if(!startHeightTest())notice('아군 진영에 병력을 배치하세요');hud();roster();setMapOpen(true);requestAnimationFrame(frame);
-window.__ashenFlower={get board(){return board;},get camera(){return {...camera};},testFocusHeight:(kind='trench',team='A',scale=1.35)=>{if(!terrainTest)return null;const f=board.battlefield.heightDemo?.find(v=>v.kind===kind&&v.team===team);if(!f)return null;camera.scale=Math.min(2.4,Math.max(.27,scale));focus(f.x,f.y);terrainArt.invalidate();return {kind:f.kind,team:f.team,x:f.x,y:f.y,scale:camera.scale};},get match(){return match;},get flagsLoaded(){return Object.values(FLAG_IMAGES).every(i=>i.complete&&i.naturalWidth>0);},get armySize(){return armySize;},get renderStats(){const samples=[...renderSamples].sort((a,b)=>a-b);const sum=samples.reduce((n,v)=>n+v,0);return {frames:renderedFrames,visibleTroops,heightFaces:visibleHeightFaces,avgMs:sum/(samples.length||1),p95Ms:samples[Math.floor((samples.length-1)*.95)]||0,terrainRebuilds:terrainArt.rebuilds,terrainCacheHits:terrainArt.cacheHits,terrainZoomReuses:terrainArt.zoomReuses,terrainEvictions:terrainArt.evictions,terrainPages:terrainArt.pages.length,terrainCacheBytes:terrainArt.cacheBytes,terrainVisibleTiles:terrainArt.cache?.tiles??0,trenchAsset:{ready:!!terrainArt.trenchAtlas,width:terrainArt.trenchAtlas?.naturalWidth??0,height:terrainArt.trenchAtlas?.naturalHeight??0},miniQueries,miniArea,spriteCache:soldiers.stats};},autoDeploy,start,order:(ids,act,target)=>orderSquads(board,ids,act,target)};
+window.__ashenFlower={get board(){return board;},get camera(){return {...camera};},testFocusHeight:(kind='trench',team='A',scale=1.35)=>{if(!terrainTest)return null;const f=board.battlefield.heightDemo?.find(v=>v.kind===kind&&v.team===team);if(!f)return null;camera.scale=Math.min(2.4,Math.max(.27,scale));focus(f.x,f.y);terrainArt.invalidate();return {kind:f.kind,team:f.team,x:f.x,y:f.y,scale:camera.scale};},get match(){return match;},get flagsLoaded(){return Object.values(FLAG_IMAGES).every(i=>i.complete&&i.naturalWidth>0);},get armySize(){return armySize;},get renderStats(){const samples=[...renderSamples].sort((a,b)=>a-b);const sum=samples.reduce((n,v)=>n+v,0);return {frames:renderedFrames,visibleTroops,heightFaces:visibleHeightFaces,depthMode,depthBatches:depthMode==='3d'?depthScene.batches:0,avgMs:sum/(samples.length||1),p95Ms:samples[Math.floor((samples.length-1)*.95)]||0,terrainRebuilds:terrainArt.rebuilds,terrainCacheHits:terrainArt.cacheHits,terrainZoomReuses:terrainArt.zoomReuses,terrainEvictions:terrainArt.evictions,terrainPages:terrainArt.pages.length,terrainCacheBytes:terrainArt.cacheBytes,terrainVisibleTiles:terrainArt.cache?.tiles??0,trenchAsset:{ready:!!terrainArt.trenchAtlas,width:terrainArt.trenchAtlas?.naturalWidth??0,height:terrainArt.trenchAtlas?.naturalHeight??0},miniQueries,miniArea,spriteCache:soldiers.stats};},autoDeploy,start,order:(ids,act,target)=>orderSquads(board,ids,act,target)};
