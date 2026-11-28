@@ -25,7 +25,7 @@ export function cap(b,x,y){
  }
  for(let i=0;i<4;i++)if(count[i])p[i][2]=sum[i]/count[i];return p;
 }
-export function surfaceAt(b,x,y){const ix=clamp(Math.floor(x+.5),0,b.width-1),iy=clamp(Math.floor(y+.5),0,b.height-1),p=cap(b,ix,iy),a=clamp(x-ix+.5,0,1),d=clamp(y-iy+.5,0,1);return a>=d?p[0][2]*(1-a)+p[1][2]*(a-d)+p[2][2]*d:p[0][2]*(1-d)+p[2][2]*a+p[3][2]*(d-a);}
+export function surfaceAt(b,x,y){const ix=clamp(Math.floor(x+.5),0,b.width-1),iy=clamp(Math.floor(y+.5),0,b.height-1),mask=b.heightRamps?.[iy*b.width+ix]??0;if(!mask)return level(b,ix,iy);const p=cap(b,ix,iy),a=clamp(x-ix+.5,0,1),d=clamp(y-iy+.5,0,1);return a>=d?p[0][2]*(1-a)+p[1][2]*(a-d)+p[2][2]*d:p[0][2]*(1-d)+p[2][2]*a+p[3][2]*(d-a);}
 function cellFaces(b,x,y,emit){
  if(!valid(b,x,y))return;const p=cap(b,x,y);emit(p[0],p[1],p[2],false);emit(p[0],p[2],p[3],false);
  for(const [dx,dy,i,j,k,l] of [[1,0,1,2,0,3],[0,1,3,2,0,1],[-1,0,0,3,1,2],[0,-1,0,1,3,2]]){
@@ -71,33 +71,95 @@ export function terrainMesh(b,x0,y0,x1,y1){
  }return new Float32Array(o);
 }
 export function actorHeight(b,u){return surfaceAt(b,u.visualX,u.visualY);}
-export function actorMesh(o,b,u,selected,time){
- if(u.health.current<=0)return;
- const x=u.visualX,y=u.visualY,z=actorHeight(b,u),dx=(u.step?.x??u.x)-u.x,dy=(u.step?.y??u.y)-u.y,angle=dx||dy?Math.atan2(dy,dx):u._sceneYaw??(u.team==='A'?0:Math.PI);u._sceneYaw=angle;
- const c=Math.cos(angle),s=Math.sin(angle),p=(a,b,h)=>[x+a*c-b*s,y+a*s+b*c,z+h],phase=u.state==='walk'||u.step?Math.sin(time*11+u.id*.93):0,col=u.team==='A'?[.30,.40,.46]:[.49,.34,.28],pants=tint(col,.73),skin=[.65,.49,.36],boots=[.14,.16,.15];
- if(selected)for(let i=0;i<20;i++){const at=(r,j)=>{const t=j*Math.PI/10,xx=x+r*Math.cos(t),yy=y+r*Math.sin(t);return [xx,yy,surfaceAt(b,xx,yy)+.02];};quad(o,at(.29,i),at(.34,i),at(.34,i+1),at(.29,i+1),[.94,.81,.42]);}
- prism(o,p(0,0,.36),p(0,0,.68),.13,.16,col,8,.8,angle+Math.PI/2);
- box(o,...p(-.11,0,.43),.10,.20,.21,tint(col,.65),angle);
- prism(o,p(0,0,.68),p(0,0,.82),.09,.09,skin,8);
- prism(o,p(0,0,.79),p(0,0,.88),.124,.09,tint(col,.75),8);
+export function poseFor(u,time){
+ const state=u.health.current<=0?'exit':u.state==='attack'?'action':u.state==='hit'?'react':u.step||u.state==='walk'?'walk':u.hasMoved||u.hasEngaged?'ready':'idle';
+ let frame=0;
+ if(state==='walk')frame=Math.floor((((u.step?.elapsed??time)*1.7+(u.id%3)/3)%1)*12)%12;
+ else if(state==='idle'||state==='ready')frame=Math.floor((time*.65+(u.id%7)/7)%1*6);
+ else if(state==='action'||state==='react')frame=Math.min(7,Math.floor(Math.max(0,u.elapsed??0)*12));
+ else if(state==='exit')frame=Math.min(7,Math.floor(Math.max(0,u.elapsed??0)*12));
+ return {state,frame};
+}
+function poseShape(state,frame){
+ const walk=state==='walk',wave=Math.sin(frame/12*Math.PI*2),breath=Math.sin(frame/6*Math.PI*2);
+ const pulse=Math.sin(Math.PI*Math.min(1,frame/7));
+ const ready=state==='ready',action=state==='action',react=state==='react',exit=state==='exit';
+ return {stride:walk?wave*.18:0,bob:walk?Math.abs(wave)*.025:state==='idle'||ready?breath*.008:0,
+  lean:walk?.025:ready?.025:action?-.035*pulse:react?-.055*pulse:0,
+  arms:action?.055*pulse:ready?.035:0,lower:exit?Math.min(.70,frame*.10):0};
+}
+function poseKey(team,pose,far){return [team,pose.state,pose.frame,far?1:0].join(':');}
+export function poseMesh(team,pose,far=false){
+ const o=[],m=poseShape(pose.state,pose.frame),col=team==='A'?[.30,.40,.46]:[.49,.34,.28],pants=tint(col,.73),skin=[.65,.49,.36],boots=[.14,.16,.15],gear=[.20,.20,.19],n=far?4:6;
+ const p=(a,b,h)=>[a+m.lean*Math.max(0,(h-.35)/.5),b,Math.max(.015,h+m.bob*Math.max(0,(h-.15)/.7)-m.lower)];
+ prism(o,p(0,0,.36),p(0,0,.68),.13,.16,col,n,.8,Math.PI/2);
+ box(o,...p(-.11,0,.43),.10,.20,.21,tint(col,.65));
+ prism(o,p(0,0,.68),p(0,0,.82),.09,.09,skin,n);
+ prism(o,p(0,0,.79),p(0,0,.88),.124,.09,tint(col,.75),n);
+ // Stylized nonfunctional game prop, attached to the same animated hands.
+ const carry=p(.11+m.arms,0,.46),front=p(.24+m.arms,-.075,.53);
+ prism(o,p(-.12,.10,.40),p(.33+m.arms,-.12,.58),.028,.022,[.20,.19,.17],far?4:6);
+ box(o,carry[0],carry[1],carry[2],.21,.045,.052,gear,-.45);
  for(const side of [-1,1]){
-  const sw=phase*side*.14,foot=p(sw,side*.072,.05+Math.max(0,sw)*.2),knee=p(sw*.45+.02,side*.072,.22);
-  prism(o,p(0,side*.072,.39),knee,.064,.052,pants,5);prism(o,knee,foot,.052,.046,pants,5);box(o,foot[0]+c*.025,foot[1]+s*.025,foot[2]-.045,.14,.09,.065,boots,angle);
-  const sh=p(0,side*.15,.64),el=p(-sw*.5,side*.18,.51),ha=p(.08-sw*.45,side*.16,.42);prism(o,sh,el,.056,.043,col,5);prism(o,el,ha,.043,.033,col,5);
+  const sw=m.stride*side,foot=p(sw,side*.072,.05+Math.max(0,sw)*.32),knee=p(sw*.50+.025,side*.072,.22);
+  prism(o,p(0,side*.072,.39),knee,.064,.052,pants,n);prism(o,knee,foot,.052,.046,pants,n);
+  box(o,foot[0]+.025,foot[1],foot[2]-.04,.14,.09,.065,boots);
+  const sh=p(0,side*.15,.64),el=p(.03,side*.17,.51),ha=side>0?p(.02+m.arms,.045,.45):front;
+  prism(o,sh,el,.056,.043,col,n);prism(o,el,ha,.043,.033,col,n);
  }
+ return new Float32Array(o);
+}
+function instanceFor(b,u,pose){
+ const dx=(u.step?.via?.x??u.step?.x??u.x)-u.x,dy=(u.step?.via?.y??u.step?.y??u.y)-u.y;
+ let angle=u._sceneYaw??(u.team==='A'?0:Math.PI);
+ if(dx||dy)angle=Math.atan2(dy,dx);
+ u._sceneYaw=angle;
+ return [u.visualX,u.visualY,actorHeight(b,u),angle];
+}
+export function actorMesh(o,b,u,selected,time){
+ if(u.health.current<=0&&u.state!=='death')return;
+ const a=instanceFor(b,u,poseFor(u,time)),mesh=poseMesh(u.team,poseFor(u,time)),c=Math.cos(a[3]),s=Math.sin(a[3]);
+ for(let i=0;i<mesh.length;i+=7)o.push(a[0]+mesh[i]*c-mesh[i+1]*s,a[1]+mesh[i]*s+mesh[i+1]*c,a[2]+mesh[i+2],mesh[i+3],mesh[i+4],mesh[i+5],mesh[i+6]);
+ if(selected)selectionMesh(o,b,u);
+}
+function selectionMesh(o,b,u){
+ const x=u.visualX,y=u.visualY;
+ for(let i=0;i<12;i++){const at=(r,j)=>{const t=j*Math.PI/6,xx=x+r*Math.cos(t),yy=y+r*Math.sin(t);return [xx,yy,surfaceAt(b,xx,yy)+.025];};quad(o,at(.29,i),at(.34,i),at(.34,i+1),at(.29,i+1),[.94,.81,.42]);}
+}
+export function groupInstances(b,units,view,w,h,time,far){
+ const groups=new Map(),visible=[];
+ for(const u of units){
+  if(u.health.current<=0&&(u.state!=='death'||(u.elapsed??0)>.58))continue;
+  const z=actorHeight(b,u),p=view.point(u.visualX,u.visualY,z),pad=90+view.k*.5;
+  if(p.x< -pad||p.x>w+pad||p.y< -pad||p.y>h+pad)continue;
+  const pose=poseFor(u,time),key=poseKey(u.team,pose,far);let group=groups.get(key);
+  if(!group){group={team:u.team,pose,far,data:[]};groups.set(key,group);}
+  group.data.push(...instanceFor(b,u,pose));visible.push(u);
+ }
+ return {groups,visible};
 }
 function objective(o,b,f){const x=f.x,y=f.y,z=surfaceAt(b,x,y),col=f.team==='A'?[.35,.59,.76]:[.76,.35,.28];box(o,x,y,z,.66,.66,.12,[.34,.34,.30]);prism(o,[x,y,z+.12],[x,y,z+1.4],.035,.035,[.63,.59,.48],6);if(f.health.current>0)quad(o,[x,y,z+1.38],[x+.61,y,z+1.35],[x+.61,y,z+.98],[x,y,z+1.04],col);}
 export class WorldScene3D{
- constructor(){this.canvas=document.createElement('canvas');this.gl=this.canvas.getContext('webgl',{alpha:false,depth:true,antialias:true,preserveDrawingBuffer:true});if(!this.gl)throw Error('WebGL unavailable');this.chunks=new Map();this.failed=false;this.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();this.failed=true;this.chunks.clear();});this.canvas.addEventListener('webglcontextrestored',()=>{try{this.init();this.failed=false;}catch{this.failed=true;}});this.init();}
+ constructor(){this.canvas=document.createElement('canvas');this.gl=this.canvas.getContext('webgl',{alpha:false,depth:true,antialias:false,preserveDrawingBuffer:false});if(!this.gl)throw Error('WebGL unavailable');this.chunks=new Map();this.poses=new Map();this.failed=false;this.canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none';this.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();this.failed=true;this.chunks.clear();this.poses.clear();});this.canvas.addEventListener('webglcontextrestored',()=>{try{this.init();this.failed=false;}catch{this.failed=true;}});this.init();}
  init(){
-  const g=this.gl,vs=`attribute vec3 aPosition,aColor;attribute float aMaterial;uniform vec2 uCenter,uViewport,uYaw,uPitch;uniform float uScale,uSpan;varying vec3 vColor,vPos;varying float vMat;
-void main(){vec2 xy=aPosition.xy-uCenter;float r=dot(xy,vec2(uYaw.x,-uYaw.y)),d=dot(xy,vec2(uYaw.y,uYaw.x));float y=uPitch.x*d-uPitch.y*aPosition.z,depth=uPitch.y*d+uPitch.x*aPosition.z;gl_Position=vec4(r*uScale*2.0/uViewport.x,-y*uScale*2.0/uViewport.y,-depth/uSpan,1.0);vColor=aColor;vPos=aPosition;vMat=aMaterial;}`,
- fs=`precision mediump float;varying vec3 vColor,vPos;varying float vMat;float grain(vec3 p){return fract(sin(dot(p,vec3(12.9898,78.233,37.719)))*43758.5453);}void main(){vec3 c=vColor;if(vMat>0.5){vec3 p=mod(vPos,64.0);c*=.91+.14*grain(floor(p*11.0))+.075*grain(floor(p*47.0));if(vMat>1.5)c*=.95+.08*sin(p.z*31.0);}gl_FragColor=vec4(c,1.0);}`;
+  const g=this.gl,vs=`attribute vec3 aPosition,aColor;attribute float aMaterial;attribute vec4 aInstance;uniform float uActor;uniform vec2 uCenter,uViewport,uYaw,uPitch;uniform float uScale,uSpan;varying mediump vec3 vColor,vPos;varying mediump float vMat;
+void main(){vec3 position=aPosition;if(uActor>.5){float c=cos(aInstance.w),s=sin(aInstance.w);position=vec3(c*position.x-s*position.y,s*position.x+c*position.y,position.z)+aInstance.xyz;}vec2 xy=position.xy-uCenter;float r=dot(xy,vec2(uYaw.x,-uYaw.y)),d=dot(xy,vec2(uYaw.y,uYaw.x));float y=uPitch.x*d-uPitch.y*position.z,depth=uPitch.y*d+uPitch.x*position.z;gl_Position=vec4(r*uScale*2.0/uViewport.x,-y*uScale*2.0/uViewport.y,-depth/uSpan,1.0);vColor=aColor;vPos=position;vMat=aMaterial;}`,
+ fs=`precision mediump float;varying mediump vec3 vColor,vPos;varying mediump float vMat;float grain(vec3 p){p=fract(p*vec3(.1031,.11369,.13787));p+=dot(p,p.yzx+19.19);return fract((p.x+p.y)*p.z);}void main(){vec3 c=vColor;if(vMat>0.5){vec3 p=mod(vPos,64.0);c*=.91+.14*grain(floor(p*11.0))+.075*grain(floor(p*47.0));if(vMat>1.5)c*=.95+.08*sin(p.z*31.0);}gl_FragColor=vec4(c,1.0);}`;
   const shader=(k,s)=>{const q=g.createShader(k);g.shaderSource(q,s);g.compileShader(q);if(!g.getShaderParameter(q,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(q));return q;};
   const p=g.createProgram(),v=shader(g.VERTEX_SHADER,vs),f=shader(g.FRAGMENT_SHADER,fs);g.attachShader(p,v);g.attachShader(p,f);g.linkProgram(p);g.deleteShader(v);g.deleteShader(f);if(!g.getProgramParameter(p,g.LINK_STATUS))throw Error(g.getProgramInfoLog(p));
-  this.p=p;this.dynamic=g.createBuffer();this.chunks.clear();this.board=null;this.attrs=['aPosition','aColor','aMaterial'].map(n=>g.getAttribLocation(p,n));this.u=Object.fromEntries(['uCenter','uViewport','uYaw','uPitch','uScale','uSpan'].map(n=>[n,g.getUniformLocation(p,n)]));
+  this.p=p;this.dynamic=g.createBuffer();this.instances=g.createBuffer();this.instancing=g.getExtension('ANGLE_instanced_arrays');this.instanceAttr=g.getAttribLocation(p,'aInstance');this.chunks.clear();this.poses.clear();this.board=null;this.attrs=['aPosition','aColor','aMaterial'].map(n=>g.getAttribLocation(p,n));this.u=Object.fromEntries(['uCenter','uViewport','uYaw','uPitch','uScale','uSpan','uActor'].map(n=>[n,g.getUniformLocation(p,n)]));
  }
- buffer(buf,n){const g=this.gl;g.bindBuffer(g.ARRAY_BUFFER,buf);for(let i=0;i<3;i++){g.enableVertexAttribArray(this.attrs[i]);g.vertexAttribPointer(this.attrs[i],i===2?1:3,g.FLOAT,false,28,i===0?0:i===1?12:24);}g.drawArrays(g.TRIANGLES,0,n);this.triangles+=n/3;}
+ bindMesh(buf){const g=this.gl;g.bindBuffer(g.ARRAY_BUFFER,buf);for(let i=0;i<3;i++){g.enableVertexAttribArray(this.attrs[i]);g.vertexAttribPointer(this.attrs[i],i===2?1:3,g.FLOAT,false,28,i===0?0:i===1?12:24);}}
+ buffer(buf,n){const g=this.gl;g.uniform1f(this.u.uActor,0);g.disableVertexAttribArray(this.instanceAttr);g.vertexAttrib4f(this.instanceAttr,0,0,0,0);this.bindMesh(buf);g.drawArrays(g.TRIANGLES,0,n);this.triangles+=n/3;}
+ drawGroup(key,group){
+  const g=this.gl,ext=this.instancing;let cached=this.poses.get(key);
+  if(!cached){const mesh=poseMesh(group.team,group.pose,group.far),buf=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,buf);g.bufferData(g.ARRAY_BUFFER,mesh,g.STATIC_DRAW);cached={buf,n:mesh.length/7};this.poses.set(key,cached);this.poseBuilds++;}
+  const count=group.data.length/4;if(!count)return;
+  g.uniform1f(this.u.uActor,1);this.bindMesh(cached.buf);
+  if(ext){const data=new Float32Array(group.data);g.bindBuffer(g.ARRAY_BUFFER,this.instances);g.bufferData(g.ARRAY_BUFFER,data,g.STREAM_DRAW);g.enableVertexAttribArray(this.instanceAttr);g.vertexAttribPointer(this.instanceAttr,4,g.FLOAT,false,16,0);ext.vertexAttribDivisorANGLE(this.instanceAttr,1);ext.drawArraysInstancedANGLE(g.TRIANGLES,0,cached.n,count);ext.vertexAttribDivisorANGLE(this.instanceAttr,0);g.disableVertexAttribArray(this.instanceAttr);this.instanceBytes+=data.byteLength;this.actorDrawCalls++;}
+  else{g.disableVertexAttribArray(this.instanceAttr);for(let i=0;i<group.data.length;i+=4){g.vertexAttrib4f(this.instanceAttr,group.data[i],group.data[i+1],group.data[i+2],group.data[i+3]);g.drawArrays(g.TRIANGLES,0,cached.n);this.actorDrawCalls++;}}
+  this.triangles+=cached.n*count/3;
+ }
  draw(b,match,cam,w,h,dpr,selected){
   if(this.failed||this.gl.isContextLost()||w<=0||h<=0)return false;
   try{
@@ -106,7 +168,7 @@ void main(){vec2 xy=aPosition.xy-uCenter;float r=dot(xy,vec2(uYaw.x,-uYaw.y)),d=
    const rev=[b,b.terrainRevision,b.obstacleRevision,b.floorLevelRevision,b.floorLevel,b.heightRamps];
    if(!this.rev||rev.some((q,i)=>q!==this.rev[i])){for(const q of this.chunks.values())g.deleteBuffer(q.buf);this.chunks.clear();this.rev=rev;}
    g.viewport(0,0,pw,ph);g.useProgram(this.p);g.enable(g.DEPTH_TEST);g.depthFunc(g.LEQUAL);g.disable(g.CULL_FACE);g.disable(g.BLEND);g.clearColor(.14,.18,.19,1);g.clearDepth(1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);
-   const u=this.u;g.uniform2f(u.uCenter,v.center.x,v.center.y);g.uniform2f(u.uViewport,w,h);g.uniform2f(u.uYaw,v.c,v.s);g.uniform2f(u.uPitch,v.sp,v.cp);g.uniform1f(u.uScale,v.k);g.uniform1f(u.uSpan,v.span);this.triangles=0;this.visibleUnits=0;this.visibleChunks=0;
+   const u=this.u;g.uniform2f(u.uCenter,v.center.x,v.center.y);g.uniform2f(u.uViewport,w,h);g.uniform2f(u.uYaw,v.c,v.s);g.uniform2f(u.uPitch,v.sp,v.cp);g.uniform1f(u.uScale,v.k);g.uniform1f(u.uSpan,v.span);this.triangles=0;this.visibleUnits=0;this.visibleChunks=0;this.poseBuilds=0;this.instanceBytes=0;this.actorDrawCalls=0;
    const q=v.bounds;
    for(let y=Math.max(0,Math.floor(q.y0/C));y<=Math.min(Math.floor((b.height-1)/C),Math.floor(q.y1/C));y++)for(let x=Math.max(0,Math.floor(q.x0/C));x<=Math.min(Math.floor((b.width-1)/C),Math.floor(q.x1/C));x++){
     const key=x+','+y;let a=this.chunks.get(key);
@@ -116,9 +178,12 @@ void main(){vec2 xy=aPosition.xy-uCenter;float r=dot(xy,vec2(uYaw.x,-uYaw.y)),d=
    while(this.chunks.size>64){const k=this.chunks.keys().next().value;g.deleteBuffer(this.chunks.get(k).buf);this.chunks.delete(k);}
    const mesh=[],visible=p=>p.x>=-180&&p.x<=w+180&&p.y>=-180&&p.y<=h+180;
    for(const f of Object.values(match.flags))if(visible(v.point(f.x,f.y,surfaceAt(b,f.x,f.y))))objective(mesh,b,f);
-   for(const unit of b.units)if(unit.health.current>0&&visible(v.point(unit.visualX,unit.visualY,actorHeight(b,unit)))){actorMesh(mesh,b,unit,selected.has(unit.squadId),b.time);this.visibleUnits++;}
+   const {groups,visible:actors}=groupInstances(b,b.units,v,w,h,b.time,cam.scale<.55);
+   this.visibleUnits=actors.length;
+   for(const unit of actors)if(unit.health.current>0&&selected.has(unit.squadId))selectionMesh(mesh,b,unit);
    if(mesh.length){g.bindBuffer(g.ARRAY_BUFFER,this.dynamic);g.bufferData(g.ARRAY_BUFFER,new Float32Array(mesh),g.STREAM_DRAW);this.buffer(this.dynamic,mesh.length/7);}
-   g.flush();return !g.isContextLost()&&g.getError()===g.NO_ERROR;
+   for(const [key,group] of groups)this.drawGroup(key,group);
+   return !g.isContextLost()&&g.getError()===g.NO_ERROR;
   }catch(e){console.warn('3D rendering failed',e);this.failed=true;return false;}
  }
 }
